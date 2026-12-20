@@ -1,0 +1,10 @@
+pandas>=2.2
+numpy
+pyarrow
+yfinance>=0.2.54
+finance-datareader
+requests
+openpyxl
+lxml
+tqdm
+tzdata

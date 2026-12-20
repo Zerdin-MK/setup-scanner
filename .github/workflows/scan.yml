@@ -1,0 +1,75 @@
+name: daily-scan
+
+on:
+  schedule:
+    - cron: "37 22 * * 1-5"   # 미국: 한국시간 화~토 07:37 (뉴욕 장 마감 뒤)
+    - cron: "13 7 * * 1-5"    # 한국: 한국시간 월~금 16:13 (장 마감 뒤)
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "us(미국) 또는 kr(한국)"
+        required: true
+        default: us
+        type: choice
+        options: [us, kr]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MARKET: ${{ github.event_name == 'workflow_dispatch' && inputs.market || (github.event.schedule == '37 22 * * 1-5' && 'us' || 'kr') }}
+      KIS_APPKEY: ${{ secrets.KIS_APPKEY }}
+      KIS_APPSECRET: ${{ secrets.KIS_APPSECRET }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 패키지 설치
+        run: pip install -r requirements.txt
+
+      - name: 가격 저장소 불러오기 (없으면 data/seed 에서 시작)
+        uses: actions/cache/restore@v4
+        with:
+          path: data/store
+          key: store-${{ env.MARKET }}-${{ github.run_id }}
+          restore-keys: store-${{ env.MARKET }}-
+
+      - name: 데이터 갱신
+        run: python -m scanner.update --market "$MARKET"
+
+      - name: 가격 저장소 저장
+        uses: actions/cache/save@v4
+        with:
+          path: data/store
+          key: store-${{ env.MARKET }}-${{ github.run_id }}
+
+      - name: 스캔 (운영 기준 v1.9)
+        run: python -m scanner.scan --market "$MARKET"
+
+      - name: 결과 커밋
+        run: |
+          git config user.name "setup-scanner-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data data/listing data/membership.json
+          if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
+          git commit -m "scan ${MARKET} $(date -u +%F)"
+          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+
+      - name: 텔레그램 알림
+        if: success()
+        run: python -m scanner.notify --market "$MARKET"
