@@ -33,7 +33,12 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       PYTHONUTF8: "1"
     steps:
+      # 예약·수동 실행 시점의 옛 커밋이 아니라 지금의 main 에서 시작한다.
+      # (실행은 하나씩 차례로 돌기 때문에, 앞 실행이 올린 다른 시장 결과 위에 이번 결과를 합칠 수 있음)
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -69,7 +74,12 @@ jobs:
           git add docs/data data/listing data/membership.json
           if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
           git commit -m "scan ${MARKET} $(date -u +%F)"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          for i in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            git pull --rebase origin main || { git rebase --abort; echo "합치기 충돌"; exit 1; }
+            sleep 5
+          done
+          echo "결과를 올리지 못했습니다"; exit 1
 
       - name: 텔레그램 알림
         if: success()
