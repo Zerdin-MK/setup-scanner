@@ -170,15 +170,17 @@ def main():
     store.save(m, frames)
 
     update_indexes(m, (dt.date.today() - dt.timedelta(days=NEW_TICKER_DAYS)).isoformat(), kis)
+    mem_info = {}
     if m == "us":
-        membership.refresh()
+        mem = membership.refresh()
+        mem_info = {k: len(mem.get(k, [])) for k in ("SP500", "NDX100", "R2000")} | {"errors": mem.get("errors", {})}
 
     last_new = max((df.index[-1] for df in frames.values() if len(df)), default=None)
     n_last = sum(1 for df in frames.values() if len(df) and df.index[-1] == last_new)
     rep = {"market": m, "finished": dt.datetime.utcnow().isoformat(timespec="seconds") + "Z", "origin": origin,
            "last_date": str(last_new.date()) if last_new is not None else None, "n_on_last_date": n_last,
            "n_total": len(frames), "sources": dict(src), "price_fixes": dict(notes),
-           "kis": kis.ok, "minutes": round((time.time() - t0) / 60, 1)}
+           "kis": kis.ok, "membership": mem_info, "minutes": round((time.time() - t0) / 60, 1)}
     (STORE / f"_update_{m}.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     log(json.dumps(rep, ensure_ascii=False))
     if n_last < len(keys) * 0.5:

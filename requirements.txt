@@ -8,3 +8,5 @@ openpyxl
 lxml
 tqdm
 tzdata
+beautifulsoup4
+html5lib
