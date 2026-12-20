@@ -111,6 +111,132 @@ def regime_series(idx, b):
     return out
 
 
+def ftd_one(df, reg, b):
+    """지수 하나의 FTD(Follow-Through Day) 판정. 반환 DataFrame(ftd: 그날이 FTD, active: FTD 효과가 살아 있음).
+
+    - 시장환경이 '불리(-1)'가 되면 조정 구간으로 보고, 우호(1)가 될 때까지 랠리 저점을 추적한다.
+    - 새 저점(장중 저가 기준)이 나오면 랠리 일수를 다시 센다. 그날 종가가 전날보다 높으면 그날이 1일째,
+      아니면 다음 상승 마감일이 1일째.
+    - 랠리 'FTD 최소 랠리 일수' 이상인 날, 종가 상승률 ≥ 하한이고 거래량이 전날보다 많으면 FTD.
+    - FTD 효과는 우호 전환, 랠리 저점 이탈(실패), 유효 기간 경과 중 먼저 오는 때에 끝난다.
+    """
+    thr = b["FTD 상승률 하한(%)"] / 100
+    mind = max(1, int(b["FTD 최소 랠리 일수"]))
+    valid = max(1, int(b["FTD 유효 기간(거래일)"]))
+    C = df["Close"].to_numpy("float64")
+    L = df["Low"].to_numpy("float64")
+    V = df["Volume"].to_numpy("float64")
+    rg = reg.reindex(df.index).ffill(limit=3).to_numpy() if reg is not None else np.full(len(df), np.nan)
+    n = len(df)
+    ftd = np.zeros(n, dtype=bool)
+    active = np.zeros(n, dtype=bool)
+    in_corr, lowref, count, until = False, INF, 0, -1
+    for i in range(1, n):
+        r = rg[i]
+        if r == 1.0:
+            in_corr, lowref, count, until = False, INF, 0, -1
+            continue
+        if r == -1.0:
+            in_corr = True
+        if not in_corr:
+            continue
+        up = C[i] > C[i - 1]
+        if L[i] < lowref:                       # 새 저점: 랠리 다시 세기, 살아 있던 FTD 는 실패
+            lowref = L[i]
+            count = 1 if up else 0
+            until = -1
+        elif count >= 1:
+            count += 1
+        elif up:
+            count = 1
+        if (until < i and count >= mind and C[i - 1] > 0 and C[i] / C[i - 1] - 1 >= thr
+                and V[i] > V[i - 1] > 0):
+            ftd[i] = True
+            until = i + valid
+        active[i] = i <= until
+    return pd.DataFrame({"ftd": ftd, "active": active}, index=df.index)
+
+
+def ftd_series(idx, regime, b):
+    """시장별 FTD 상태. 미국은 SPY·QQQ 중 하나라도 FTD 면 인정(오닐: 주요 지수 중 하나)."""
+    out = {}
+    us = [ftd_one(idx[k], regime.get("US"), b) for k in ("SPY", "QQQ") if k in idx]
+    if us:
+        f = us[0]
+        for g in us[1:]:
+            f, g = f.align(g, join="outer", fill_value=False)
+            f = (f.astype(bool) | g.astype(bool))
+        out["US"] = f
+    if "KS11" in idx:
+        out["KOSPI"] = ftd_one(idx["KS11"], regime.get("KOSPI"), b)
+    if "KQ11" in idx:
+        out["KOSDAQ"] = ftd_one(idx["KQ11"], regime.get("KOSDAQ"), b)
+    return out
+
+
+# ===========================================================================
+# VCP 점수 (규칙 V1)
+# ===========================================================================
+def vcp_eval(H, L, C, V, vol50, d, b):
+    """신호일 d 의 VCP 점수(0~5)와 근거. H·L·C·V·vol50 은 list 또는 1차원 배열.
+
+    베이스 = 최근 'VCP 베이스 최대 기간' 안의 최고가(오늘이 최고가면 어제까지의 최고가)부터 판정일까지.
+    그 안을 '수축 인식 폭' 이상 되돌림 기준 지그재그로 나눠 고점→저점 조정 폭(수축)을 차례로 잰다.
+      ① 수축 2번 이상, 첫 수축이 가장 깊고 마지막 수축이 가장 얕음(직전보다도 얕음)   ② 마지막 수축 ≤ 상한
+      ③ 마지막 수축 동안 평균 거래량 < 50일 평균   ④ 종가가 베이스 고점에서 '고점 근접' % 이내
+      ⑤ 베이스 15거래일 이상, 고점 대비 최대 조정 ≤ 상한
+    """
+    W = max(5, int(b["VCP 베이스 최대 기간(거래일)"]))
+    theta = b["VCP 수축 인식 폭(%)"] / 100
+    lo0 = max(0, d - W + 1)
+    if d - lo0 < 2:
+        return None
+    seg = H[lo0:d + 1]
+    j = lo0 + int(np.argmax(seg))
+    e = d
+    if j == d:                                   # 오늘이 베이스 최고가 → 어제까지의 베이스를 본다
+        e = d - 1
+        j = lo0 + int(np.argmax(H[lo0:d]))
+    base_hi = H[j]
+    if not (base_hi > 0):
+        return None
+    depths, starts = [], []
+    hi_v, hi_i, lo_v, down = base_hi, j, INF, True
+    for i in range(j + 1, e + 1):
+        if down:
+            if L[i] < lo_v:
+                lo_v = L[i]
+            elif H[i] >= lo_v * (1 + theta):     # 저점에서 θ 이상 반등 → 수축 하나 끝
+                depths.append((hi_v - lo_v) / hi_v)
+                starts.append(hi_i)
+                down, hi_v, hi_i = False, H[i], i
+        else:
+            if H[i] > hi_v:
+                hi_v, hi_i = H[i], i
+            elif L[i] <= hi_v * (1 - theta):     # 고점에서 θ 이상 하락 → 새 수축 시작
+                down, lo_v = True, L[i]
+    if down and lo_v < INF:                      # 진행 중인 수축
+        depths.append((hi_v - lo_v) / hi_v)
+        starts.append(hi_i)
+    elif not down and e - hi_i >= 3:             # 반등 뒤 3일 이상 좁게 쉬는 중 → 마지막 (작은) 수축
+        m_ = min(L[hi_i + 1:e + 1])
+        depths.append((hi_v - m_) / hi_v)
+        starts.append(hi_i)
+
+    max_dd = (base_hi - min(L[j:e + 1])) / base_hi
+    p1 = (len(depths) >= 2 and depths[-1] < depths[-2]            # 첫 수축이 가장 깊고, 마지막이 가장 얕고
+          and depths[0] >= max(depths) and depths[-1] <= min(depths))  # 직전보다도 얕음(중간 흔들림은 허용)
+    p2 = bool(depths) and depths[-1] * 100 <= b["VCP 마지막 수축 상한(%)"]
+    p3 = False
+    if starts and e > starts[-1] and np.isfinite(vol50[e]) and vol50[e] > 0:
+        p3 = float(np.mean(V[starts[-1] + 1:e + 1])) < vol50[e]
+    p4 = C[d] >= base_hi * (1 - b["VCP 고점 근접(%)"] / 100)
+    p5 = (e - j) >= 15 and max_dd * 100 <= b["VCP 최대 조정 상한(%)"]
+    pts = [bool(p1), bool(p2), bool(p3), bool(p4), bool(p5)]
+    return {"score": sum(pts), "points": pts, "depths": [round(float(x) * 100, 1) for x in depths],
+            "base_days": e - j, "max_dd": round(float(max_dd) * 100, 1), "base_hi": float(base_hi)}
+
+
 # ===========================================================================
 # 1차: RS 대리값 백분위 (§3.2)
 # ===========================================================================
@@ -323,11 +449,17 @@ def compute(df, u, S, ctx):
         # 시장 환경 비율
         ratio_map = {1.0: b["시장환경 비율 - 우호(%)"], 0.0: b["시장환경 비율 - 혼조(%)"],
                      -1.0: b["시장환경 비율 - 불리(%)"]}
+        ftd_boost = np.zeros(n, dtype=bool)
         if b["시장환경 사용"]:
             mult = np.full(n, b["시장환경 비율 - 미확인(%)"], dtype="float64")
             for code, val in ratio_map.items():
                 mult[reg_v == code] = val
             mult /= 100.0
+            fs = ctx.get("ftd", {}).get(u["sub"]) if b["FTD 사용"] else None
+            if fs is not None:                   # FTD 가 살아 있으면 불리·혼조·미확인 비율을 올림
+                act = fs["active"].reindex(idx).ffill(limit=3).fillna(False).to_numpy(dtype=bool)
+                ftd_boost = act & (reg_v != 1.0)
+                mult = np.where(ftd_boost, np.maximum(mult, b["FTD 후 비율(%)"] / 100.0), mult)
             m["REG"] = mult > 0
         else:
             mult = np.ones(n)
@@ -336,6 +468,28 @@ def compute(df, u, S, ctx):
         win = (dates >= np.datetime64(ctx["start"])) & (np.arange(n) < n - 1)
         base_ok = hist_ok & win & (risk > 0) & np.isfinite(risk)
 
+        # VCP 점수(V1): 계산이 무거워서 필요한 날만 잰다.
+        #  V1 켜짐 → 다른 켜진 규칙이 1개 이하로 미달인 날(규칙 기여도 분석까지 정확).
+        #  V1 꺼짐 → 다른 켜진 규칙을 모두 통과한 날(결과 표·순위용). 마지막 날은 항상(매일 스캔용).
+        other = [r for r in R if R[r]["on"] and r != "V1" and r in m]
+        if mode == "종가 돌파 확인":
+            other.append("B0")
+        if b["시장환경 사용"]:
+            other.append("REG")
+        fo = np.zeros(n, dtype=np.int16)
+        for r in other:
+            fo += ~m[r]
+        need = hist_ok & (fo <= (1 if R["V1"]["on"] else 0))
+        need[n - 1] = True
+        vcp = np.full(n, np.nan)
+        Hl, Ll, Cl, Vl = H.tolist(), L.tolist(), C.tolist(), V.tolist()
+        vol50 = vs.rolling(50, min_periods=50).mean().to_numpy()
+        for d in np.flatnonzero(need):
+            ev = vcp_eval(Hl, Ll, Cl, Vl, vol50, int(d), b)
+            if ev is not None:
+                vcp[d] = ev["score"]
+        m["V1"] = vcp >= R["V1"]["val"]
+
         tags = ((sma[200] > shift(sma[200], 84)).astype(int) + (C >= lo52 * 1.30).astype(int)
                 + (C >= hi52 * 0.85).astype(int) + ((atr10 / atr50 < 1) & (vol5 / vol20 < 1)).astype(int)
                 + (mans > 0).astype(int))
@@ -343,7 +497,7 @@ def compute(df, u, S, ctx):
     arr = dict(O=O.tolist(), H=H.tolist(), L=L.tolist(), C=C.tolist(),
                EM=ema[int(b["추세 이탈 EMA"])].tolist(), piv_incl=piv_incl, piv_prev=piv_prev,
                s_plan=s_plan, low10=low10, adr=adr, rs=rs, reg=reg_v, mult=mult, tags=tags,
-               dates=idx, n=n, mans=mans)
+               dates=idx, n=n, mans=mans, vcp=vcp, ftd=ftd_boost)
     return m, base_ok, arr
 
 
@@ -538,8 +692,9 @@ def trade_row(group, u, a, o, b, use_mult=True):
         "진입가": round(E, 4), "손절가": round(S, 4), "손절거리%": round(stop_frac * 100, 2),
         "ADR14%": round(adr, 2) if np.isfinite(adr) else None,
         "손절÷ADR": round(stop_frac * 100 / adr, 2) if np.isfinite(adr) and adr > 0 else None,
-        "시장환경": REG_LABEL.get(regv, "미확인") if np.isfinite(regv) else "미확인",
+        "시장환경": (REG_LABEL.get(regv, "미확인") if np.isfinite(regv) else "미확인") + ("+FTD" if a["ftd"][d] else ""),
         "RS대리": a["rs"][d] if np.isfinite(a["rs"][d]) else None, "가점태그": int(a["tags"][d]),
+        "VCP점수": int(a["vcp"][d]) if np.isfinite(a["vcp"][d]) else None,
         "투입금액(원)": round(inv), "A_청산일": dates[ja].date(), "A_청산가": round(pa, 4), "A_사유": why,
         "A_보유일": ja - f + 1, "A_결과R": round(pct_a / stop_frac, 3), "A_수익률%": round(pct_a * 100, 2),
         "A_손익(원)": round(inv * pct_a), "A_MFE_R": round(mfe, 2), "A_MAE_R": round(mae, 2),
@@ -571,6 +726,20 @@ class Agg:
         self.pnl += row["A_손익(원)"]
         if row["A_결과R"] > 0:
             self.wins += 1
+
+
+def rank_key(a, d, sort_by):
+    """상위 N 정렬 키(작을수록 앞). sort_by: 'RS' / 'RS→VCP' / 'VCP→RS' (기본설정 '상위 N 정렬 기준')."""
+    rs = a["rs"][d]
+    rs = -(float(rs) if np.isfinite(rs) else 0.0)
+    vc = a["vcp"][d]
+    vc = -(float(vc) if np.isfinite(vc) else 0.0)
+    tg = -int(a["tags"][d])
+    if sort_by == "VCP→RS":
+        return (vc, rs, tg)
+    if sort_by == "RS→VCP":
+        return (rs, vc, tg)
+    return (rs, tg)
 
 
 def run_dedup(days, cache, getter):
@@ -617,6 +786,8 @@ def main():
                       if v in idx},
         "start": pd.Timestamp(b["시작일"]),
     }
+    ctx["ftd"] = ftd_series(idx, ctx["regime"], b) if (idx and b["FTD 사용"]) else {}
+    sort_by = b["상위 N 정렬 기준"]
     mode = b["진입 방식"]
     print(f"종목 {len(uni):,}개, 진입 방식 '{mode}', 시작일 {b['시작일']}")
 
@@ -671,13 +842,11 @@ def main():
             if d not in cache:
                 cache[d] = get(d)
             o = cache[d]
-            rs = a["rs"][d]
             if o is None:
                 ex = None
             else:
                 ex = int(ns[o["A"][0]]) if o["A"][5] else BIG
-            cands.append((int(ns[d]), u["mkt"], -(float(rs) if np.isfinite(rs) else 0.0), -int(a["tags"][d]),
-                          u["key"], ex, ui, int(d)))
+            cands.append((int(ns[d]), u["mkt"], rank_key(a, d, sort_by), u["key"], ex, ui, int(d)))
 
         # 기준선
         if do_base and t_ids:
@@ -706,7 +875,7 @@ def main():
     # ---- 상위 N 선택 (날짜별 순위)
     topN = int(b["하루 상위 N개"])
     scope_mkt = b["상위 N 순위 범위"] == "시장별"
-    cands.sort(key=lambda x: (x[0], x[1] if scope_mkt else "", x[2], x[3], x[4]))
+    cands.sort(key=lambda x: (x[0], x[1] if scope_mkt else "", x[2], x[3]))
     held, picks, unfilled = {}, defaultdict(list), 0
     i = 0
     while i < len(cands):
@@ -715,7 +884,7 @@ def main():
         while j < len(cands) and (cands[j][0], cands[j][1] if scope_mkt else "") == key0:
             j += 1
         picked = 0
-        for date, mk, _, _, key, ex, ui, d in cands[i:j]:
+        for date, mk, _, key, ex, ui, d in cands[i:j]:
             if picked >= topN:
                 break
             hk = (mk, key)
@@ -855,7 +1024,10 @@ def write_excel(S, top_rows, all_rows, base_rows, abl, marginal, on_ids, off_ids
     fr2 = [("상위 N", top), ("전체 통과", allt)]
     brows = []
     brows += cat_table(fr2, "시장", "시장")
-    brows += cat_table(fr2, "시장환경", "진입 시 시장환경", ["우호", "혼조", "불리", "미확인"])
+    reg_order = ["우호", "혼조", "불리", "미확인"]
+    if b["FTD 사용"]:
+        reg_order = ["우호", "혼조", "불리", "혼조+FTD", "불리+FTD", "미확인", "미확인+FTD"]
+    brows += cat_table(fr2, "시장환경", "진입 시 시장환경", reg_order)
     brows += bucket_table(fr2, "손절거리%", [0, 5, 10, 15, 20, 1e9],
                           ["5% 미만", "5~10%", "10~15%", "15~20%", "20% 이상"], "손절 거리")
     brows += bucket_table(fr2, "손절÷ADR", [0, 1, 1.5, 2, 3, 4, 1e9],
@@ -864,12 +1036,15 @@ def write_excel(S, top_rows, all_rows, base_rows, abl, marginal, on_ids, off_ids
                           ["3% 미만", "3~4%", "4~6%", "6~10%", "10% 이상"], "ADR14")
     brows += bucket_table(fr2, "RS대리", [0, 70, 80, 90, 100], ["70 미만", "70~80", "80~90", "90 이상"], "RS 대리값")
     brows += bucket_table(fr2, "가점태그", [0, 1, 2, 3, 4, 9], ["0개", "1개", "2개", "3개", "4~5개"], "가점 태그 수")
+    brows += bucket_table(fr2, "VCP점수", [0, 1, 2, 3, 4, 5, 9], ["0점", "1점", "2점", "3점", "4점", "5점"], "VCP 점수")
     buckets = pd.DataFrame(brows)
 
     # ---- 규칙 기여도
     full = stats(allt)
     name_of = {r[0]: r[2] for r in RULE_SPEC}
-    name_of.update({"B0": "종가 돌파 확인 조건(진입 방식)", "REG": "시장환경(비율 0%면 진입 안 함, 나머지는 비중 조절)"})
+    name_of.update({"B0": "종가 돌파 확인 조건(진입 방식)",
+                    "REG": "시장환경(비율 0%면 진입 안 함, 나머지는 비중 조절)"
+                           + (" · FTD 보정 포함" if b["FTD 사용"] else "")})
     arows = []
     for kind, ids in (("off", on_ids), ("on", off_ids)):
         for r in ids:

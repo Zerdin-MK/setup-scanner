@@ -2,7 +2,7 @@
 """
 매일 스캔 (운영 기준 v1.9): python -m scanner.scan --market us|kr
 
-백테스트 엔진(engine/backtest.py 의 compute)을 고치지 않고 그대로 써서 마지막 완료 일봉 하루의
+백테스트 엔진(engine/backtest.py 의 compute)을 그대로 써서 마지막 완료 일봉 하루의
 신호 종목을 찾고, docs/data/cards.json 에서 해당 시장 부분만 바꿔 쓴다.
 
 백테스트와 다른 점:
@@ -30,7 +30,7 @@ from . import membership, store
 from .config import CARDS, ENGINE_DIR, HISTORY, LISTING, SETTINGS, STORE
 
 sys.path.insert(0, str(ENGINE_DIR))
-import backtest as BT                      # noqa: E402  (사용자 백테스트 엔진, 수정 없이 사용)
+import backtest as BT                      # noqa: E402  (사용자 백테스트 엔진, PC 도구와 같은 파일)
 from common import RULE_SPEC, ema_spans_needed, load_settings  # noqa: E402
 
 SCRIPT_VERSION = "scan-0.2 (engine = screening_backtest v1.9)"
@@ -132,6 +132,8 @@ def main():
            "idx_close": {k: idx[v]["Close"] for k, v in (("US", "SPY"), ("KOSPI", "KS11"), ("KOSDAQ", "KQ11"))
                          if v in idx},
            "start": pd.Timestamp("2000-01-01"), "rs": {}}
+    ftd = BT.ftd_series(idx, regime, b) if (idx and b["FTD 사용"]) else {}
+    ctx["ftd"] = ftd
 
     lst = pd.read_csv(LISTING / f"{m}.csv", dtype=str, encoding="utf-8-sig")
     if m == "us":
@@ -205,6 +207,15 @@ def main():
         ratio = {"우호": b["시장환경 비율 - 우호(%)"], "혼조": b["시장환경 비율 - 혼조(%)"],
                  "불리": b["시장환경 비율 - 불리(%)"], "미확인": b["시장환경 비율 - 미확인(%)"]}[lab]
         reg_now[sub] = {"label": lab, "ratio": ratio}
+        fs = ftd.get(sub)
+        if fs is not None and b["시장환경 사용"]:
+            fs = fs.loc[:last_day]
+            days = fs.index[fs["ftd"].to_numpy(dtype=bool)]
+            act = bool(len(fs) and fs["active"].iloc[-1] and lab != "우호")
+            reg_now[sub]["ftd_last"] = str(days[-1].date()) if len(days) else None
+            reg_now[sub]["ftd_active"] = act
+            if act:
+                reg_now[sub]["ratio"] = max(ratio, b["FTD 후 비율(%)"])
 
     try:
         upd = json.loads((STORE / f"_update_{m}.json").read_text(encoding="utf-8"))
@@ -222,7 +233,14 @@ def main():
     allc = keep + cards
     topN = int(b["하루 상위 N개"])
     scope_mkt = b["상위 N 순위 범위"] == "시장별"
-    allc.sort(key=lambda c: (c["status"] != "신호", -(c["rs"] or 0), -len(c["bonus"]), c["code"]))
+    sort_by = b["상위 N 정렬 기준"]                 # 백테스트 rank_key 와 같은 순서
+
+    def card_key(c):
+        rs, vc, tg = -(c["rs"] or 0), -((c.get("vcp") or {}).get("score") or 0), -len(c["bonus"])
+        k = (vc, rs, tg) if sort_by == "VCP→RS" else (rs, vc, tg) if sort_by == "RS→VCP" else (rs, tg)
+        return (c["status"] != "신호", *k, c["code"])
+
+    allc.sort(key=card_key)
     cnt = Counter()
     for c in allc:
         c["rank"] = None
@@ -322,8 +340,15 @@ def make_card(df, u, a, mm, S, fx_rate, d):
     if exp:
         warn.append(f"만기일 거래량({exp})")
     if mult < 1:
-        warn.append(f"시장환경 {REG_LABEL.get(float(a['reg'][d]), '미확인') if np.isfinite(a['reg'][d]) else '미확인'} · 비중 {mult*100:.0f}%")
+        warn.append(f"시장환경 {REG_LABEL.get(float(a['reg'][d]), '미확인') if np.isfinite(a['reg'][d]) else '미확인'}"
+                    f"{'+FTD' if a['ftd'][d] else ''} · 비중 {mult*100:.0f}%")
     warn.append("이벤트 미확인")                                   # 실적 5거래일 확인 전(§6)
+
+    H, L, Cl, V = (df[k].to_numpy("float64") for k in ("High", "Low", "Close", "Volume"))
+    vol50 = df["Volume"].rolling(50, min_periods=50).mean().to_numpy()
+    ev = BT.vcp_eval(H, L, Cl, V, vol50, d, b)
+    if ev is not None:                                             # 엔진 점수와 같은지 확인
+        assert ev["score"] == int(a["vcp"][d]), (u["key"], ev["score"], a["vcp"][d])
 
     fill1 = add_bdays(day, 1)
     return {
@@ -333,6 +358,7 @@ def make_card(df, u, a, mm, S, fx_rate, d):
         "hi52": _f(hi52), "room_R": _f(room, 2) if room is not None else None,
         "rs": _f(a["rs"][d], 0), "adr": _f(a["adr"][d], 2), "mans": _f(a["mans"][d], 3),
         "presets": presets, "preset_detail": preset_detail, "bonus": tags_bits, "warn": warn,
+        "vcp": ev,
         "invest_won": round(invest), "qty": qty, "plan_loss_won": round(plan_loss), "mult": mult,
         "invest_full_won": round(invest_full),
         "qty_full": int(invest_full // px_won) if px_won > 0 else 0,
@@ -504,6 +530,7 @@ def rule_detail(df, u, a, mm, S, d, card):
         "X2": f"손절 거리 ÷ ADR14 = {stop_pct / adr:.2f}배 (기준 {val('X2'):g}배 이상)",
         "X3": f"손절 거리 {stop_pct:.1f}% (기준 {val('X3'):g}% 이하)",
         "X4": f"ADR14 {adr:.2f}% (기준 {val('X4'):g}% 이하)",
+        "V1": vcp_text(card.get("vcp"), val("V1")),
     }
     out = []
     for rid, stage, name, *_ in RULE_SPEC:
@@ -517,9 +544,20 @@ def rule_detail(df, u, a, mm, S, d, card):
     if b["시장환경 사용"]:
         rv = a["reg"][d]
         lab = REG_LABEL.get(float(rv), "미확인") if np.isfinite(rv) else "미확인"
+        if a["ftd"][d]:
+            lab += "+FTD"
         out.append({"id": "REG", "stage": "실행", "name": "시장환경: 신규 위험 비율 0%면 진입 안 함", "on": True,
                     "ok": bool(mm["REG"][d]), "actual": f"{'미국 SPY·QQQ' if market == 'US' else u['sub']} {lab} → 비율 {a['mult'][d] * 100:.0f}%"})
     return out
+
+
+def vcp_text(ev, need):
+    if ev is None:
+        return "베이스 자료 부족"
+    marks = "".join(n if ok else "·" for n, ok in zip("①②③④⑤", ev["points"]))
+    dep = " → ".join(f"{x:g}%" for x in ev["depths"]) if ev["depths"] else "수축 없음"
+    return (f"{ev['score']}점 {marks} · 수축 {dep} · 베이스 {ev['base_days']}일, 최대 조정 {ev['max_dd']:g}% "
+            f"(기준 {need:g}점 이상)")
 
 
 if __name__ == "__main__":

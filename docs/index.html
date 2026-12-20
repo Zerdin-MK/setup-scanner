@@ -275,7 +275,7 @@ function head(){
   const a=D.asof;
   $('sub').textContent=`${D.rules_version.replace(' (settings.xlsx)','')} · 미국 ${md(a.US)} · 한국 ${md(a.KR)} 종가 기준`;
   const r=D.regime;
-  $('reg').innerHTML=Object.keys(regName).filter(k=>r[k]).map(k=>`<span class="pill ${regCls[r[k].label]||''}"><i></i>${regName[k]} ${term('시장환경',esc(r[k].label))} · 신규 ${r[k].ratio}%</span>`).join('');
+  $('reg').innerHTML=Object.keys(regName).filter(k=>r[k]).map(k=>`<span class="pill ${regCls[r[k].label]||''}"><i></i>${regName[k]} ${term('시장환경',esc(r[k].label))}${r[k].ftd_active?` · FTD ${md(r[k].ftd_last)}`:''} · 신규 ${r[k].ratio}%</span>`).join('');
   const nSig=D.cards.filter(c=>c.status==='신호').length;
   if(nSig===0&&D.cards.length){$('note').style.display='block';$('note').innerHTML=`시장환경이 불리해서 오늘은 신규 진입이 0%예요(§6). 아래 ${D.cards.length}종목은 다른 규칙을 모두 통과한 ${term('관찰','관찰 목록')}이에요.`}
   const L={'판정':'판정 가능','추세 자격 통과':'추세 자격','신호':'신호','관찰(불리장)':'관찰(불리장)'};
