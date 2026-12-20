@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  actions: write      # 아래 '자동 실행 유지' 단계용
 
 concurrency:
   group: daily-scan
@@ -73,3 +74,11 @@ jobs:
       - name: 텔레그램 알림
         if: success()
         run: python -m scanner.notify --market "$MARKET"
+
+      # 공개 저장소는 60일 동안 활동이 없으면 예약 실행이 꺼진다.
+      # 실행할 때마다 이 워크플로를 다시 '사용'으로 설정해 그 기간을 새로 시작한다(실패한 날도 실행).
+      - name: 자동 실행 유지 (60일 비활성 방지)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/scan.yml/enable" && echo "예약 실행 유지 OK" || echo "유지 요청 실패(다음 실행 때 다시 시도)"
