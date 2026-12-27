@@ -17,9 +17,11 @@ from .config import MEMBERSHIP
 from .sources import UA, log
 
 WIKI = "https://en.wikipedia.org/wiki/"
-IWM = ["https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax"
-       "?fileType=csv&fileName=IWM_holdings&dataType=fund",
-       "https://www.ishares.com/us/products/239710/fund/1467271812596.ajax?fileType=csv&fileName=IWM_holdings&dataType=fund"]
+IWM = ["https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax?tab=all&fileType=json",
+       "https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax"
+       "?fileType=csv&fileName=IWM_holdings&dataType=fund"]
+VTWO = "https://investor.vanguard.com/investment-products/etfs/profile/api/VTWO/portfolio-holding/stock?start={0}&count=500"
+N100 = "https://raw.githubusercontent.com/jmccarrell/n100tickers/main/src/nasdaq_100_ticker_history/n100-ticker-changes-{0}.yaml"
 
 
 def _norm(s):
@@ -42,27 +44,78 @@ def _wiki(page, cols):
     raise RuntimeError(f"{page}: 표를 찾지 못함")
 
 
-def _iwm():
-    last = None
+def _ndx():
+    """나스닥100: 편입·편출 이력을 관리하는 공개 저장소(jmccarrell/n100tickers) → 나스닥 API → 위키백과."""
+    errs = []
+    try:
+        import yaml
+        for year in (dt.date.today().year, dt.date.today().year - 1):
+            r = requests.get(N100.format(year), headers=UA, timeout=30)
+            if r.status_code != 200:
+                continue
+            y = yaml.safe_load(r.text)
+            cur = set(y["tickers_on_Jan_1"])
+            for day, ch in sorted((y.get("changes") or {}).items(), key=lambda kv: str(kv[0])):
+                if str(day) <= dt.date.today().isoformat():
+                    cur = (cur - set(ch.get("difference") or [])) | set(ch.get("union") or [])
+            if len(cur) >= 95:
+                return sorted(_norm(x) for x in cur)
+        errs.append("n100tickers 없음")
+    except Exception as e:
+        errs.append(f"n100tickers {e}")
+    try:
+        j = requests.get("https://api.nasdaq.com/api/quote/list-type/nasdaq100", headers=UA, timeout=30).json()
+        out = sorted({_norm(x["symbol"]) for x in j["data"]["data"]["rows"]})
+        if len(out) >= 95:
+            return out
+    except Exception as e:
+        errs.append(f"nasdaq {e}")
+    try:
+        return _wiki("Nasdaq-100", ["Ticker", "Symbol"])
+    except Exception as e:
+        errs.append(str(e))
+    raise RuntimeError(" / ".join(errs)[:200])
+
+
+def _r2000():
+    """러셀2000: 지수를 그대로 담는 ETF 의 보유 종목(뱅가드 VTWO → 아이셰어즈 IWM)."""
+    errs = []
+    try:
+        out, start = set(), 1
+        while start < 4000:
+            r = requests.get(VTWO.format(start), headers={**UA, "Accept": "application/json"}, timeout=30)
+            r.raise_for_status()
+            ent = (r.json().get("fund") or {}).get("entity") or []
+            out |= {_norm(x["ticker"]) for x in ent if x.get("ticker")}
+            if len(ent) < 500:
+                break
+            start += 500
+        if len(out) >= 1000:
+            return sorted(out)
+        errs.append(f"VTWO {len(out)}종목")
+    except Exception as e:
+        errs.append(f"VTWO {type(e).__name__} {str(e)[:60]}")
     for url in IWM:
-        r = None
         try:
             r = requests.get(url, headers={**UA, "Referer": "https://www.ishares.com/us/products/239710/"}, timeout=30)
             r.raise_for_status()
-            lines = r.text.lstrip("\ufeff").splitlines()
-            start = next(i for i, l in enumerate(lines) if l.replace('"', "").startswith("Ticker,"))
-            break
+            txt = r.content.decode("utf-8-sig", "replace")
+            if "json" in url:
+                rows = json.loads(txt)["aaData"]
+                out = {_norm(x[0]) for x in rows if "Equity" in [str(v) for v in x[:6]]}
+            else:
+                lines = txt.splitlines()
+                at = next(i for i, l in enumerate(lines) if l.replace('"', "").startswith("Ticker,"))
+                df = pd.read_csv(io.StringIO("\n".join(lines[at:])), dtype=str)
+                df = df[df["Asset Class"] == "Equity"] if "Asset Class" in df.columns else df
+                out = {_norm(x) for x in df["Ticker"].dropna()}
+            out -= {"", "-"}
+            if len(out) >= 1000:
+                return sorted(out)
+            errs.append(f"IWM {len(out)}종목")
         except Exception as e:
-            last = f"{type(e).__name__}: {str(e)[:120]} (HTTP {getattr(r, 'status_code', '?')})"
-    else:
-        raise RuntimeError(last)
-    df = pd.read_csv(io.StringIO("\n".join(lines[start:])), dtype=str)
-    if "Asset Class" in df.columns:
-        df = df[df["Asset Class"] == "Equity"]
-    out = sorted({_norm(x) for x in df["Ticker"].dropna() if str(x).strip() not in ("", "-")})
-    if len(out) < 1000:
-        raise RuntimeError(f"IWM 보유 종목이 {len(out)}개뿐")
-    return out
+            errs.append(f"IWM {type(e).__name__} {str(e)[:40]}")
+    raise RuntimeError(" / ".join(errs)[:200])
 
 
 def load() -> dict:
@@ -80,8 +133,8 @@ def refresh(max_age_days=7) -> dict:
     out = dict(cur)
     errors = {}
     for key, fn in (("SP500", lambda: _wiki("List_of_S%26P_500_companies", ["Symbol"])),
-                    ("NDX100", lambda: _wiki("Nasdaq-100", ["Ticker", "Symbol"])),
-                    ("R2000", _iwm)):
+                    ("NDX100", _ndx),
+                    ("R2000", _r2000)):
         try:
             out[key] = fn()
             log(f"  소속 목록 {key}: {len(out[key])}종목")

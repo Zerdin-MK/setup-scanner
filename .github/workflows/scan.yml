@@ -12,6 +12,9 @@ on:
         default: us
         type: choice
         options: [us, kr]
+  push:                       # 규칙·설정을 고쳐 올리면 두 시장을 바로 다시 계산
+    branches: [main]
+    paths: ["scanner/**", "engine/**", "settings.xlsx"]
 
 permissions:
   contents: write
@@ -25,8 +28,14 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1         # 하나씩 차례로: 앞 시장 결과 위에 다음 시장 결과를 합친다
+      matrix:
+        market: ${{ fromJSON(github.event_name == 'push' && '["us","kr"]' || github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.market) || github.event.schedule == '37 22 * * 1-5' && '["us"]' || '["kr"]') }}
     env:
-      MARKET: ${{ github.event_name == 'workflow_dispatch' && inputs.market || (github.event.schedule == '37 22 * * 1-5' && 'us' || 'kr') }}
+      MARKET: ${{ matrix.market }}
+      FORCE: ${{ github.event_name != 'schedule' && '--force' || '' }}      # 예약 실행은 새 완료장이 있을 때만 계산
       KIS_APPKEY: ${{ secrets.KIS_APPKEY }}
       KIS_APPSECRET: ${{ secrets.KIS_APPSECRET }}
       TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -64,8 +73,8 @@ jobs:
           path: data/store
           key: store-${{ env.MARKET }}-${{ github.run_id }}
 
-      - name: 스캔 (운영 기준 v1.9)
-        run: python -m scanner.scan --market "$MARKET"
+      - name: 스캔 (운영 기준 v2.1)
+        run: python -m scanner.scan --market "$MARKET" $FORCE
 
       - name: 결과 커밋
         run: |
@@ -82,7 +91,7 @@ jobs:
           echo "결과를 올리지 못했습니다"; exit 1
 
       - name: 텔레그램 알림
-        if: success()
+        if: success() && github.event_name != 'push'
         run: python -m scanner.notify --market "$MARKET"
 
       # 공개 저장소는 60일 동안 활동이 없으면 예약 실행이 꺼진다.

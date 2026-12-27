@@ -272,4 +272,14 @@ def kr_listing() -> pd.DataFrame:
     df = df[df["code"].str.endswith("0") & df["code"].str.isdigit()]
     df = df[~df["name"].str.contains("스팩|SPAC", regex=True)]
     df["yf"] = df["code"] + df["market"].map({"KOSPI": ".KS", "KOSDAQ": ".KQ"})
-    return df[["code", "name", "market", "yf"]].drop_duplicates("code").reset_index(drop=True)
+    df["marcap"] = pd.to_numeric(df["Marcap"], errors="coerce") if "Marcap" in df.columns else None      # 원, 수집 시점 참조값
+    df["industry"] = ""
+    try:                                                # 업종(테마 집중 한도 §7.2 확인용). 실패해도 목록은 그대로 쓴다
+        ds = fdr.StockListing("KRX-DESC")
+        col = next((c for c in ("Industry", "Sector") if c in ds.columns), None)
+        if col:
+            ind = dict(zip(ds["Code"].astype(str).str.zfill(6), ds[col].fillna("").astype(str)))
+            df["industry"] = df["code"].map(ind).fillna("")
+    except Exception as e:
+        log(f"  한국 업종 목록 실패: {e}")
+    return df[["code", "name", "market", "yf", "marcap", "industry"]].drop_duplicates("code").reset_index(drop=True)

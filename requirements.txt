@@ -10,3 +10,5 @@ tqdm
 tzdata
 beautifulsoup4
 html5lib
+exchange_calendars
+pyyaml

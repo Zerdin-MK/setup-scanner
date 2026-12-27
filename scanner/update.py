@@ -19,7 +19,7 @@ from collections import Counter
 import pandas as pd
 
 from . import membership, sources, store
-from .config import INDEXES, LISTING, NEW_TICKER_DAYS, RECENT_PAD_DAYS, STORE
+from .config import INDEXES, KR_ETFS, LISTING, NEW_TICKER_DAYS, RECENT_PAD_DAYS, STORE
 from .sources import log
 
 
@@ -50,6 +50,8 @@ def listing(market: str) -> pd.DataFrame:
     except Exception:
         meta = {}
     age = (dt.date.today() - dt.date.fromisoformat(meta.get(market, "2000-01-01"))).days
+    if market == "kr" and p.exists() and "marcap" not in p.open(encoding="utf-8-sig").readline():
+        age = 999                                        # 시가총액·업종 열이 없던 예전 목록이면 바로 새로 받음
     if age >= 7:
         try:
             new = sources.us_listing() if market == "us" else sources.kr_listing()
@@ -87,6 +89,23 @@ def update_indexes(market: str, start: str, kis):
         merged, _ = store.merge(old, new)
         store.save_index(name, merged)
         log(f"  지수 {name}: 마지막 {merged.index[-1].date() if len(merged) else '없음'}")
+    if market == "kr":                                   # §8 지정 ETF
+        for code in KR_ETFS:
+            try:
+                d = sources.naver(code, 600)
+                if not len(d):
+                    d = sources.fdr_daily(code, start)
+            except Exception:
+                d = pd.DataFrame()
+            d = drop_incomplete(store.clean(d), market)
+            if len(d):
+                store.save_index(code, d)
+            log(f"  ETF {code}: {len(d)}일")
+    else:                                                # 표시용 환율
+        got, _ = sources.yahoo(["KRW=X"], start, batch=1, waits=(1,))
+        d = got.get("KRW=X", pd.DataFrame())
+        if len(d):
+            store.save_index("USDKRW", d)
 
 
 def main():

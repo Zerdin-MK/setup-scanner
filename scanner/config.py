@@ -17,6 +17,7 @@ MEMBERSHIP = DATA / "membership.json"  # S&P500·나스닥100·러셀2000 소속
 
 DOCS = ROOT / "docs"                 # GitHub Pages 루트
 CARDS = DOCS / "data" / "cards.json"
+QUOTES = DOCS / "data"                # quotes_us.json, quotes_kr.json (보유 점검용 종가·EMA10)
 HISTORY = DOCS / "data" / "history"
 
 KEEP_DAYS = 1500                     # 저장소에 남길 이력(달력 일). EMA200 초깃값 영향이 사라지도록 약 4년
@@ -24,7 +25,9 @@ RECENT_PAD_DAYS = 12                 # 매일 받을 때 마지막 저장일보�
 NEW_TICKER_DAYS = 800                # 새로 생긴 종목은 이만큼 이력을 받음
 
 MARKETS = ("us", "kr")
-INDEXES = {"us": ["SPY", "QQQ"], "kr": ["KS11", "KQ11"]}
+INDEXES = {"us": ["SPY", "QQQ", "IWM", "SOXX"], "kr": ["KS11", "KQ11"]}
+KR_ETFS = {"0162Y0": "TIME 코스닥액티브", "0163Y0": "KoAct 코스닥액티브", "0166N0": "PLUS 코스닥150액티브"}   # §8
+US_ETFS = {"QQQ": "Invesco QQQ", "SOXX": "iShares Semiconductor ETF"}
 PAGES_URL = "https://zerdin-mk.github.io/setup-scanner/"
 
 
