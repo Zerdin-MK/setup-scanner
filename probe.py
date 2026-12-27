@@ -1,36 +1,27 @@
-import sys, datetime as dt, time, json, subprocess
-if len(sys.argv)<2:
-    from scanner import sources
-    import yfinance as yf, pandas as pd
-    ls=[l.split(',')[0] for l in open('data/listing/us.csv',encoding='utf-8-sig').read().splitlines()[1:]]; ls=[x for x in ls if x.isalpha()][:2400]
-    t=time.time(); n=0
-    for i in range(0,len(ls),200):
-        d=yf.download(ls[i:i+200],start="2026-12-12",auto_adjust=True,group_by="ticker",threads=4,progress=False); n+=d.shape[1]
-    print("## bulk",len(ls),n,round(time.time()-t),flush=True)
-    subprocess.run([sys.executable,"probe.py","2"]); sys.exit()
-import yfinance as yf, collections, logging
-logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+import datetime as dt, time, re, collections, requests, logging
+import yfinance as yf
 yf.config.debug.hide_exceptions=False
-S="MRNA TLS AMC ATEX BB CDNA ETON NTSK RCEL REPL RPD AMPL AAPL PAYS RNG ECO IOVA HUM RVTY STGW".split()
-r=collections.Counter(); ex={}
-t=time.time()
-for s in S:
-    try: c=yf.Ticker(s).calendar; r["ok" if c.get("Earnings Date") else "empty"]+=1; ex.setdefault("empty" if not c.get("Earnings Date") else "ok",(s,c))
-    except Exception as e: r[type(e).__name__]+=1; ex.setdefault(type(e).__name__,(s,str(e)[:300]))
-print("## calendar after bulk",dict(r),round(time.time()-t,1)); [print("   ",k,str(v)[:400]) for k,v in ex.items()]
-for flt in (False,):
-    out={}; off=0; t=time.time()
-    try:
-        while off<2000:
-            x=yf.Calendars(start="2026-12-27",end="2027-01-11").get_earnings_calendar(filter_most_active=flt,limit=100,offset=off)
-            for k,v in x["Event Start Date"].items(): out.setdefault(k,str(v))
-            if off==0: print(x.head(4).to_string())
-            if len(x)<100: break
-            off+=100
-        print("## Calendars all",len(out),off,round(time.time()-t,1),list(out.items())[:12])
-    except Exception as e: print("## Calendars EXC",type(e).__name__,str(e)[:300])
-r=collections.Counter(); t=time.time()
-for s in S[:8]:
-    try: x=yf.Ticker(s).get_earnings_dates(limit=6); r["ok"]+=1; print("   dates",s,[(str(i)[:16],row["Reported EPS"]) for i,row in x.iterrows()][:3])
-    except Exception as e: r[type(e).__name__]+=1; print("   dates",s,type(e).__name__,str(e)[:120])
-print("## dates",dict(r),round(time.time()-t,1))
+def rng(a,b):
+    out={}; off=0
+    while off<3000:
+        x=yf.Calendars(start=str(a),end=str(b)).get_earnings_calendar(filter_most_active=False,limit=100,offset=off)
+        if x is None or not len(x): break
+        for k,r in x.iterrows(): out.setdefault(k,[]).append((str(r["Event Start Date"])[:16],r["Timing"],r["Event Name"]))
+        if len(x)<100: break
+        off+=100
+    return out,off
+t0=dt.date(2026,12,27); al={}; n=0; T=time.time()
+for w in range(0,13):
+    a=t0+dt.timedelta(7*w); o,off=rng(a,a+dt.timedelta(7)); n+=off//100+1
+    for k,v in o.items(): al.setdefault(k,[]).extend(v)
+    print(a,len(o),off,sum(1 for v in o.values() for e in v if not (str(a)<=e[0][:10]<=str(a+dt.timedelta(7)))),flush=True)
+print("## future",len(al),"req",n,round(time.time()-T,1)); S="MRNA TLS AMC ATEX BB CDNA ETON NTSK RCEL REPL RPD AMPL AAPL PAYS RNG ECO IOVA HUM RVTY STGW BRK-B BRK.B".split()
+print({s:al.get(s) for s in S})
+past={}; T=time.time()
+for w in range(1,14):
+    a=t0-dt.timedelta(7*w); o,off=rng(a,a+dt.timedelta(7))
+    for k,v in o.items(): past.setdefault(k,[]).extend(v)
+print("## past",len(past),round(time.time()-T,1)); print({s:past.get(s) for s in S})
+UA={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"}
+r=requests.get("https://www.ishares.com/us/products/239710/ishares-russell-2000-etf",headers=UA,timeout=40); h=r.text
+print("## ish",r.url,[m for m in dict.fromkeys(re.findall(r'[^"\'\s]*(?:fileType|\.ajax|holdings-?data|get-holdings|download)[^"\'\s]*',h))][:25])
