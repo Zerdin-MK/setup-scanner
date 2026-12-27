@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import io
 import json
@@ -17,10 +18,7 @@ from .config import MEMBERSHIP
 from .sources import UA, log
 
 WIKI = "https://en.wikipedia.org/wiki/"
-IWM = ["https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax?tab=all&fileType=json",
-       "https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax"
-       "?fileType=csv&fileName=IWM_holdings&dataType=fund"]
-VTWO = "https://investor.vanguard.com/investment-products/etfs/profile/api/VTWO/portfolio-holding/stock?start={0}&count=500"
+PROSHARES = "https://accounts.profunds.com/etfdata/ByFund/{0}-psdlyhld.csv"
 N100 = "https://raw.githubusercontent.com/jmccarrell/n100tickers/main/src/nasdaq_100_ticker_history/n100-ticker-changes-{0}.yaml"
 
 
@@ -78,43 +76,20 @@ def _ndx():
 
 
 def _r2000():
-    """러셀2000: 지수를 그대로 담는 ETF 의 보유 종목(뱅가드 VTWO → 아이셰어즈 IWM)."""
+    """러셀2000: 지수 종목을 그대로 담는 프로셰어즈 ETF(UWM → URTY)의 공개 보유 종목. 스왑·국채 행은 티커가 없어 빠진다."""
     errs = []
-    try:
-        out, start = set(), 1
-        while start < 4000:
-            r = requests.get(VTWO.format(start), headers={**UA, "Accept": "application/json"}, timeout=30)
-            r.raise_for_status()
-            ent = (r.json().get("fund") or {}).get("entity") or []
-            out |= {_norm(x["ticker"]) for x in ent if x.get("ticker")}
-            if len(ent) < 500:
-                break
-            start += 500
-        if len(out) >= 1000:
-            return sorted(out)
-        errs.append(f"VTWO {len(out)}종목")
-    except Exception as e:
-        errs.append(f"VTWO {type(e).__name__} {str(e)[:60]}")
-    for url in IWM:
+    for f in ("UWM", "URTY"):
         try:
-            r = requests.get(url, headers={**UA, "Referer": "https://www.ishares.com/us/products/239710/"}, timeout=30)
+            r = requests.get(PROSHARES.format(f), headers=UA, timeout=60)
             r.raise_for_status()
-            txt = r.content.decode("utf-8-sig", "replace")
-            if "json" in url:
-                rows = json.loads(txt)["aaData"]
-                out = {_norm(x[0]) for x in rows if "Equity" in [str(v) for v in x[:6]]}
-            else:
-                lines = txt.splitlines()
-                at = next(i for i, l in enumerate(lines) if l.replace('"', "").startswith("Ticker,"))
-                df = pd.read_csv(io.StringIO("\n".join(lines[at:])), dtype=str)
-                df = df[df["Asset Class"] == "Equity"] if "Asset Class" in df.columns else df
-                out = {_norm(x) for x in df["Ticker"].dropna()}
-            out -= {"", "-"}
-            if len(out) >= 1000:
+            rows = list(csv.reader(io.StringIO(r.text)))
+            at = next(i for i, x in enumerate(rows) if [c.strip() for c in x[:3]] == ["Fund Ticker", "Fund Name", "Security Ticker"])
+            out = {_norm(x[2]) for x in rows[at + 1:] if len(x) > 4 and x[2].strip() and "ETF" not in x[4].upper()}
+            if len(out) >= 1700:
                 return sorted(out)
-            errs.append(f"IWM {len(out)}종목")
+            errs.append(f"{f} {len(out)}종목")
         except Exception as e:
-            errs.append(f"IWM {type(e).__name__} {str(e)[:40]}")
+            errs.append(f"{f} {type(e).__name__} {str(e)[:60]}")
     raise RuntimeError(" / ".join(errs)[:200])
 
 

@@ -272,7 +272,7 @@ function theme(c){if(!c.ind)return'';const v=holds.filter(h=>!h.n&&Q[h.c]&&Q[h.c
 function plan(c){const m=c.market,k=c.H;return [
  ['경로',c.route==='P'?'P 맥락·돌파 주문':'B 피벗 돌파'],['매수 기준 T',`${px(c.trigger,m)} (20일 고가 ${md(c.hi20d)})`],['추격 한도 T×1.05',px(c.chase,m)],['저항 H',k?`${px(k,m)} (52주 고가)`:'위 저항 없음(신고가)'],['H까지 여유',c.room==null?'—':`${x1(c.room)}R`],['(H+2S)÷3',c.rcap?px(c.rcap,m):'—'],['실제 상한',px(c.cap,m)],
  ['손절 S',`${px(c.stop,m)} (10일 저가 ${md(c.lo10d)})`],['손절 거리',`${c.d.toFixed(1)}% · ${c.band}`],['주문 유효',c.valid.join(', ')],['5일째 판단',c.day5],['6일째 시가',`${c.day6} 절반 매도`],['본전 이동',`종가 ${px(c.be,m)} 이상`],['EMA10',`${px(c.ema10,m)} (${md(c.date)})`],['만기',c.day120||'달력 밖'],['업종',c.ind||'자료 없음'],['시가총액',c.mc?`$${(c.mc/1e9).toFixed(1)}B (참조값)`:'자료 없음'],
- ['다음 실적',c.earn.next?`${c.earn.next} 예상(야후)`:'미확인'],['지난 실적 반영일',c.earn.last?`${c.earn.last} (SEC 8-K)`:'미확인']]}
+ ['다음 실적',c.earn.next?`${c.earn.next} 예상(야후)`:m==='US'&&D.earn_cal&&D.earn_cal.to?`미확인 (야후 일정표 ${md(D.earn_cal.to)}까지 없음)`:'미확인'],['지난 실적 발표',c.earn.last?`첫 반영일 ${c.earn.last} (SEC 8-K)`:c.earn.ylast?`${c.earn.ylast.join(' ')} (야후, 비공식)`:'미확인']]}
 const obsRows=c=>{const o=c.obs,r=[];const a=(k,n,v)=>r.push([term(k,n),v]);
  a('X','X · 구간',`${x2(o.X)} · ${o.zone}`);a('수축','변동폭 비 · 거래량 비',`${x2(o.vr)} · ${x2(o.qr)}${o.contr?' 동시 수축':''}`);
  a('방어','① 방어력',o.def?`${o.def[0]}/${o.def[1]}일${o.def[2]==null?' 표본 부족':` (${Math.round(o.def[2]*100)}%)`} · 양봉 ${o.green==null?'—':Math.round(o.green*100)+'%'}`:'미확인');

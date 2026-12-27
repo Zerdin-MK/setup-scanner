@@ -18,7 +18,7 @@ from collections import Counter
 
 import pandas as pd
 
-from . import membership, sources, store
+from . import enrich, membership, sources, store
 from .config import INDEXES, KR_ETFS, LISTING, NEW_TICKER_DAYS, RECENT_PAD_DAYS, STORE
 from .sources import log
 
@@ -128,6 +128,9 @@ def main():
     fresh = [k for k in keys if k in frames and len(frames[k])]
     new_keys = [k for k in keys if k not in fresh]
     log(f"  최근 받기 {len(fresh):,}종목 ({start_recent}~), 새 종목 {len(new_keys):,}")
+
+    if m == "us":                                      # 가격을 대량으로 받기 전에(뒤에는 야후가 일정 조회를 막는다)
+        enrich.fetch_calendar(dt.date.today())
 
     src = Counter()
     got_all: dict[str, pd.DataFrame] = {}

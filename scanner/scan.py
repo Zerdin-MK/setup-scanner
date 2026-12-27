@@ -437,13 +437,15 @@ def main():
     print(f"[{m}] 수치 후보 {len(cards)}개 ({time.time()-t0:.0f}초)")
 
     # ----- 가격 밖 자료: 실적 일정(예상), 공식 발표일
-    ev, rx = {}, {}
+    ev, rx, yl, ecal = {}, {}, {}, {}
     if m == "us" and not args.offline:
         codes = [c["code"] for c in cards]
-        ev = enrich.next_earnings(codes, last_day.date())
+        ecal = enrich.load_calendar()
+        ev = {k: d for k in codes if (d := ecal.get("next", {}).get(k)) and d > asof}
+        yl = {k: enrich.yahoo_last(t) for k in codes if (t := ecal.get("last", {}).get(k))}
         sec = enrich.Sec()
         rx = {k: g for k in codes if (g := sec.last_reaction(k, last_day.date()))}
-        print(f"[{m}] 실적 예상일 {len(ev)} · 공식 발표일 {len(rx)} / {len(codes)} ({time.time()-t0:.0f}초)")
+        print(f"[{m}] 실적 예상일 {len(ev)} · 야후 지난 발표 {len(yl)} · 공식 발표일 {len(rx)} / {len(codes)} ({time.time()-t0:.0f}초)")
     n5 = [str(x) for x in cal.next_sessions(m, last_day, 5)]
     prev = previous_history(m, asof)
     started = asof >= ledger.OBS_START[m]
@@ -451,7 +453,8 @@ def main():
         df = fr[c["code"]]
         c["obs"] = observe_card.compute(df, bench[c["mkt"]], m, rx.get(c["code"]), cost)
         o = c["obs"]
-        c["earn"] = {"next": ev.get(c["code"]), "near": bool(ev.get(c["code"]) and n5 and ev[c["code"]] <= n5[-1]), "last": rx.get(c["code"])}
+        c["earn"] = {"next": ev.get(c["code"]), "near": bool(ev.get(c["code"]) and n5 and ev[c["code"]] <= n5[-1]), "last": rx.get(c["code"]),
+                     "ylast": yl.get(c["code"])}
         c["route"] = "P" if o.get("pl2") else "B"
         o["chg"] = change_tag(o, prev.get(c["code"]), bool(prev)) if started else "적용 전"
         # 보류(조건 미달) 는 make_card 에서, 대기(확인 부족) 는 여기서
@@ -539,6 +542,7 @@ def main():
         "rs_denominator": {**(old.get("rs_denominator") or {}), MK: int(rs_n.iloc[-1])},
         "marginal": {**keep_other(old.get("marginal")), **{k: {r: n for r, n in v.items() if n} for k, v in marginal.items()}},
         "rule_defs": rule_defs, "data_sources": {**(old.get("data_sources") or {}), MK: upd},
+        "earn_cal": {"fetched": ecal.get("fetched"), "to": ecal.get("to")} if m == "us" else old.get("earn_cal"),
         "pulse": {**(old.get("pulse") or {}), MK: pulse}, "ledger": summ,
         "sessions": {**(old.get("sessions") or {}), MK: [str(x) for x in cal.sessions(m, last_day.date() - dt.timedelta(days=200), last_day.date() + dt.timedelta(days=200))]},
         "etf": etf, "watch": [w for w in old.get("watch", []) if w["market"] != MK] + sorted(watch, key=lambda w: (w["why"], -(w["rs"] or 0))),
